@@ -1,0 +1,89 @@
+name: Update data
+
+on:
+  schedule:
+    # 11:23 UTC is overnight in America/Los_Angeles.
+    - cron: '23 11 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      updated: ${{ steps.commit.outputs.updated }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - name: Check for new data
+        id: data
+        shell: bash
+        run: |
+          current=$(node -p "require('./package-lock.json').packages['node_modules/music-routes-data'].version")
+          latest=$(npm view music-routes-data dist-tags.latest)
+          # The latest tag points to a stable version; compare numeric components.
+          CURRENT="$current" LATEST="$latest" node <<'NODE'
+          const fs = require('node:fs')
+          const { CURRENT: current, LATEST: latest } = process.env
+          const parse = (version) => {
+            if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Unexpected version: ${version}`)
+            return version.split('.').map(Number)
+          }
+          const before = parse(current)
+          const after = parse(latest)
+          const difference = after.map((value, i) => value - before[i]).find((value) => value !== 0)
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `newer=${difference > 0}\nversion=${latest}\n`)
+          console.log(`Locked: ${current}; npm latest: ${latest}`)
+          NODE
+      - name: Install dependencies
+        if: steps.data.outputs.newer == 'true'
+        run: npm ci --ignore-scripts
+      - name: Update dependency and lockfile
+        if: steps.data.outputs.newer == 'true'
+        env:
+          DATA_VERSION: ${{ steps.data.outputs.version }}
+        run: npm install --save-dev --save-prefix='^' --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
+      - name: Rebuild indexes
+        if: steps.data.outputs.newer == 'true'
+        run: npm run build
+      - name: Run checks
+        if: steps.data.outputs.newer == 'true'
+        run: npm run test
+      - name: Commit and push successful update
+        id: commit
+        if: steps.data.outputs.newer == 'true'
+        env:
+          DATA_VERSION: ${{ steps.data.outputs.version }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add package.json package-lock.json indexes/
+          git commit -m "fix: update data to ${DATA_VERSION}"
+          # A concurrent main update causes a safe failure, retried on the next run.
+          git push origin HEAD:main
+          echo 'updated=true' >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: update
+    if: needs.update.outputs.updated == 'true'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/release.yml
+    secrets: inherit
