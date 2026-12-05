@@ -56,25 +56,8 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: lts/*
-      # Do not install the newly fetched data package in the privileged job.
-      # Restore the original manifests before semantic-release packages them.
-      - name: Install release tools
-        run: |
-          node <<'NODE'
-          const fs = require('node:fs')
-          for (const file of ['package.json', 'package-lock.json']) {
-            const json = JSON.parse(fs.readFileSync(file, 'utf8'))
-            if (file === 'package.json') {
-              delete json.devDependencies['music-routes-data']
-            } else {
-              delete json.packages[''].devDependencies['music-routes-data']
-              delete json.packages['node_modules/music-routes-data']
-            }
-            fs.writeFileSync(file, JSON.stringify(json, null, 2) + '\n')
-          }
-          NODE
-          npm ci --ignore-scripts
-          git restore -- package.json package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
       - name: Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
