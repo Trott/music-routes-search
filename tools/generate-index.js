@@ -1,6 +1,9 @@
 'use strict'
 
-const individuals = require('music-routes-data/data/individuals')
+const fs = require('fs')
+const individuals = JSON.parse(fs.readFileSync(
+  process.argv[2] || require.resolve('music-routes-data/data/individuals.json'), 'utf8'
+))
 
 const lunr = require('lunr')
 
@@ -19,7 +22,6 @@ function index (data) {
 
 const individualIdx = index(individuals)
 
-const fs = require('fs')
 const path = require('path')
 
 const ifErr = (err) => { if (err) throw err }

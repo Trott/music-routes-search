@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  validate:
+  prepare:
     runs-on: ubuntu-latest
     outputs:
       newer: ${{ steps.data.outputs.newer }}
@@ -56,22 +56,47 @@ jobs:
       - name: Install dependencies
         if: steps.data.outputs.newer == 'true'
         run: npm ci --ignore-scripts
-      - name: Update dependency and lockfile
+      - name: Prepare expected dependency and lockfile
         if: steps.data.outputs.newer == 'true'
         env:
           DATA_VERSION: ${{ steps.data.outputs.version }}
-        run: npm install --save-dev --save-prefix='^' --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
-      - name: Rebuild indexes
+        run: npm install --package-lock-only --save-dev --save-prefix='^' --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
+      - name: Check npm changed only the data dependency and root versions
         if: steps.data.outputs.newer == 'true'
-        run: npm run build
-      - name: Run checks
+        env:
+          DATA_VERSION: ${{ steps.data.outputs.version }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs')
+          const assert = require('node:assert/strict')
+          const { execFileSync } = require('node:child_process')
+          const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
+          const original = (file) => JSON.parse(execFileSync('git', ['show', `HEAD:${file}`], { encoding: 'utf8' }))
+          const version = process.env.DATA_VERSION
+          assert.match(version, /^\d+\.\d+\.\d+$/)
+          const pkg = original('package.json')
+          pkg.devDependencies['music-routes-data'] = `^${version}`
+          assert.deepEqual(read('package.json'), pkg)
+          const before = original('package-lock.json')
+          const after = read('package-lock.json')
+          assert.equal(after.packages['node_modules/music-routes-data'].version, version)
+          // This entry comes directly from npm, before any new package executes.
+          before.packages['node_modules/music-routes-data'] = after.packages['node_modules/music-routes-data']
+          before.packages[''].devDependencies['music-routes-data'] = `^${version}`
+          before.version = pkg.version
+          before.packages[''].version = pkg.version
+          assert.deepEqual(after, before)
+          NODE
+      - name: Build expected index from verified JSON using base dependencies
         if: steps.data.outputs.newer == 'true'
-        run: npm run test
-      - name: Upload validated files
+        run: |
+          node tools/verify-data-archive.js "$RUNNER_TEMP/individuals.json"
+          node tools/generate-index.js "$RUNNER_TEMP/individuals.json"
+      - name: Save expected files before executing the new dependency
         if: steps.data.outputs.newer == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: data-update
+          name: expected-data-update
           path: |
             package.json
             package-lock.json
@@ -79,9 +104,39 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  validate:
+    needs: prepare
+    if: needs.prepare.outputs.newer == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout base
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.base }}
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - name: Download expected files
+        uses: actions/download-artifact@v4
+        with:
+          name: expected-data-update
+          path: expected
+      - name: Install proposed dependency
+        run: |
+          cp expected/package.json package.json
+          cp expected/package-lock.json package-lock.json
+          npm ci --ignore-scripts
+      - name: Build and test proposed update
+        run: |
+          npm run build
+          npm run test
+      # No files from this runner cross into the write-enabled job.
+
   commit:
-    needs: validate
-    if: needs.validate.outputs.newer == 'true'
+    needs: [prepare, validate]
+    if: needs.prepare.outputs.newer == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -91,42 +146,18 @@ jobs:
       - name: Checkout validated base
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.validate.outputs.base }}
+          ref: ${{ needs.prepare.outputs.base }}
       - name: Download validated files
         uses: actions/download-artifact@v4
         with:
-          name: data-update
+          name: expected-data-update
           path: validated
-      - name: Verify dependency-only changes
-        env:
-          DATA_VERSION: ${{ needs.validate.outputs.version }}
-        run: |
-          node <<'NODE'
-          const fs = require('node:fs')
-          const assert = require('node:assert/strict')
-          const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
-          const version = process.env.DATA_VERSION
-          assert.match(version, /^\d+\.\d+\.\d+$/)
-          for (const file of ['package.json', 'package-lock.json']) {
-            const before = read(file)
-            const after = read(`validated/${file}`)
-            if (file === 'package.json') {
-              assert.equal(after.devDependencies['music-routes-data'], `^${version}`)
-              before.devDependencies['music-routes-data'] = `^${version}`
-            } else {
-              const key = 'node_modules/music-routes-data'
-              assert.equal(after.packages[key].version, version)
-              before.packages[key] = after.packages[key]
-              before.packages[''].devDependencies['music-routes-data'] = `^${version}`
-            }
-            assert.deepEqual(after, before)
-          }
-          assert.ok(Array.isArray(read('validated/indexes/individualIdx.json').fields))
-          NODE
+      # This artifact was produced by prepare, which never installed or ran
+      # the proposed package. No artifacts from validate are accepted here.
       - name: Commit and push successful update
         id: commit
         env:
-          DATA_VERSION: ${{ needs.validate.outputs.version }}
+          DATA_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           cp validated/package.json package.json
           cp validated/package-lock.json package-lock.json
