@@ -1,24 +1,26 @@
 name: Release
 on:
   workflow_call:
+    inputs:
+      ref:
+        description: Validated commit to release
+        required: true
+        type: string
   push:
     branches:
       - main
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-  id-token: write
+  contents: read
 jobs:
-  release:
-    name: Release
+  validate:
+    name: Build and check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Setup Node.js
@@ -31,7 +33,60 @@ jobs:
         run: npm run build
       - name: Run checks
         run: npm run test
+      - name: Upload rebuilt index
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-index
+          path: indexes/individualIdx.json
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Release
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - name: Checkout validated commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      # Do not install the newly fetched data package in the privileged job.
+      # Restore the original manifests before semantic-release packages them.
+      - name: Install release tools
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs')
+          for (const file of ['package.json', 'package-lock.json']) {
+            const json = JSON.parse(fs.readFileSync(file, 'utf8'))
+            if (file === 'package.json') {
+              delete json.devDependencies['music-routes-data']
+            } else {
+              delete json.packages[''].devDependencies['music-routes-data']
+              delete json.packages['node_modules/music-routes-data']
+            }
+            fs.writeFileSync(file, JSON.stringify(json, null, 2) + '\n')
+          }
+          NODE
+          npm ci --ignore-scripts
+          git restore -- package.json package-lock.json
+      - name: Download rebuilt index
+        uses: actions/download-artifact@v4
+        with:
+          name: release-index
+          path: indexes
       - name: Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx semantic-release
+          NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+        run: ./node_modules/.bin/semantic-release

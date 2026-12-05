@@ -14,17 +14,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  update:
+  validate:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
-      updated: ${{ steps.commit.outputs.updated }}
+      newer: ${{ steps.data.outputs.newer }}
+      version: ${{ steps.data.outputs.version }}
+      base: ${{ steps.base.outputs.sha }}
     steps:
       - name: Checkout main
         uses: actions/checkout@v7
         with:
           ref: main
+          persist-credentials: false
+      - name: Record base commit
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
@@ -63,27 +67,86 @@ jobs:
       - name: Run checks
         if: steps.data.outputs.newer == 'true'
         run: npm run test
+      - name: Upload validated files
+        if: steps.data.outputs.newer == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-update
+          path: |
+            package.json
+            package-lock.json
+            indexes/individualIdx.json
+          if-no-files-found: error
+          retention-days: 1
+
+  commit:
+    needs: validate
+    if: needs.validate.outputs.newer == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Checkout validated base
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.base }}
+      - name: Download validated files
+        uses: actions/download-artifact@v4
+        with:
+          name: data-update
+          path: validated
+      - name: Verify dependency-only changes
+        env:
+          DATA_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs')
+          const assert = require('node:assert/strict')
+          const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
+          const version = process.env.DATA_VERSION
+          assert.match(version, /^\d+\.\d+\.\d+$/)
+          for (const file of ['package.json', 'package-lock.json']) {
+            const before = read(file)
+            const after = read(`validated/${file}`)
+            if (file === 'package.json') {
+              assert.equal(after.devDependencies['music-routes-data'], `^${version}`)
+              before.devDependencies['music-routes-data'] = `^${version}`
+            } else {
+              const key = 'node_modules/music-routes-data'
+              assert.equal(after.packages[key].version, version)
+              before.packages[key] = after.packages[key]
+              before.packages[''].devDependencies['music-routes-data'] = `^${version}`
+            }
+            assert.deepEqual(after, before)
+          }
+          assert.ok(Array.isArray(read('validated/indexes/individualIdx.json').fields))
+          NODE
       - name: Commit and push successful update
         id: commit
-        if: steps.data.outputs.newer == 'true'
         env:
-          DATA_VERSION: ${{ steps.data.outputs.version }}
+          DATA_VERSION: ${{ needs.validate.outputs.version }}
         run: |
+          cp validated/package.json package.json
+          cp validated/package-lock.json package-lock.json
+          cp validated/indexes/individualIdx.json indexes/individualIdx.json
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add package.json package-lock.json indexes/
+          git add package.json package-lock.json indexes/individualIdx.json
           git commit -m "fix: update data to ${DATA_VERSION}"
-          # A concurrent main update causes a safe failure, retried on the next run.
+          # Never rebase validated output onto a different main revision.
           git push origin HEAD:main
-          echo 'updated=true' >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   release:
-    needs: update
-    if: needs.update.outputs.updated == 'true'
+    needs: commit
     permissions:
       contents: write
       issues: write
       pull-requests: write
       id-token: write
     uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.commit.outputs.sha }}
     secrets: inherit
