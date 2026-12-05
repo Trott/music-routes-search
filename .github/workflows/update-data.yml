@@ -53,7 +53,7 @@ jobs:
         if: steps.data.outputs.changed == 'true'
         env:
           DATA_VERSION: ${{ steps.data.outputs.version }}
-        run: npm install --package-lock-only --save-dev --save-prefix='^' --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
+        run: npm install --package-lock-only --save-dev --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
       - name: Check npm changed only the data dependency and root versions
         if: steps.data.outputs.changed == 'true'
         env:
