@@ -1,3 +1,9 @@
+## [5.0.8](https://github.com/Trott/music-routes-search/compare/v5.0.7...v5.0.8) (2026-12-05)
+
+### Bug Fixes
+
+* update data to 6.0.8 ([e0533ba](https://github.com/Trott/music-routes-search/commit/e0533ba499fb5af77e4d359370c6b61b4170e09f))
+
 ## [5.0.7](https://github.com/Trott/music-routes-search/compare/v5.0.6...v5.0.7) (2026-12-04)
 
 ### Bug Fixes
