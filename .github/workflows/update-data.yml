@@ -17,7 +17,7 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
-      newer: ${{ steps.data.outputs.newer }}
+      changed: ${{ steps.data.outputs.changed }}
       version: ${{ steps.data.outputs.version }}
       base: ${{ steps.base.outputs.sha }}
     steps:
@@ -39,30 +39,23 @@ jobs:
         run: |
           current=$(node -p "require('./package-lock.json').packages['node_modules/music-routes-data'].version")
           latest=$(npm view music-routes-data dist-tags.latest)
-          # The latest tag points to a stable version; compare numeric components.
-          CURRENT="$current" LATEST="$latest" node <<'NODE'
-          const fs = require('node:fs')
-          const { CURRENT: current, LATEST: latest } = process.env
-          const parse = (version) => {
-            if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Unexpected version: ${version}`)
-            return version.split('.').map(Number)
-          }
-          const before = parse(current)
-          const after = parse(latest)
-          const difference = after.map((value, i) => value - before[i]).find((value) => value !== 0)
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `newer=${difference > 0}\nversion=${latest}\n`)
-          console.log(`Locked: ${current}; npm latest: ${latest}`)
-          NODE
+          if [[ "$current" != "$latest" ]]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$latest" >> "$GITHUB_OUTPUT"
+          echo "Locked: $current; npm latest: $latest"
       - name: Install dependencies
-        if: steps.data.outputs.newer == 'true'
+        if: steps.data.outputs.changed == 'true'
         run: npm ci --ignore-scripts
       - name: Prepare expected dependency and lockfile
-        if: steps.data.outputs.newer == 'true'
+        if: steps.data.outputs.changed == 'true'
         env:
           DATA_VERSION: ${{ steps.data.outputs.version }}
         run: npm install --package-lock-only --save-dev --save-prefix='^' --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
       - name: Check npm changed only the data dependency and root versions
-        if: steps.data.outputs.newer == 'true'
+        if: steps.data.outputs.changed == 'true'
         env:
           DATA_VERSION: ${{ steps.data.outputs.version }}
         run: |
@@ -88,12 +81,12 @@ jobs:
           assert.deepEqual(after, before)
           NODE
       - name: Build expected index from verified JSON using base dependencies
-        if: steps.data.outputs.newer == 'true'
+        if: steps.data.outputs.changed == 'true'
         run: |
           node tools/verify-data-archive.js "$RUNNER_TEMP/individuals.json"
           node tools/generate-index.js "$RUNNER_TEMP/individuals.json"
       - name: Save expected files before executing the new dependency
-        if: steps.data.outputs.newer == 'true'
+        if: steps.data.outputs.changed == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: expected-data-update
@@ -106,7 +99,7 @@ jobs:
 
   validate:
     needs: prepare
-    if: needs.prepare.outputs.newer == 'true'
+    if: needs.prepare.outputs.changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout base
@@ -136,7 +129,7 @@ jobs:
 
   commit:
     needs: [prepare, validate]
-    if: needs.prepare.outputs.newer == 'true'
+    if: needs.prepare.outputs.changed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
