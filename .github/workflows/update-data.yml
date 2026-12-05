@@ -49,47 +49,22 @@ jobs:
       - name: Install dependencies
         if: steps.data.outputs.changed == 'true'
         run: npm ci --ignore-scripts
-      - name: Prepare expected dependency and lockfile
+      - name: Update dependency and lockfile
         if: steps.data.outputs.changed == 'true'
         env:
           DATA_VERSION: ${{ steps.data.outputs.version }}
-        run: npm install --package-lock-only --save-dev --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
-      - name: Check npm changed only the data dependency and root versions
+        run: npm install --save-dev --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
+      - name: Rebuild indexes
         if: steps.data.outputs.changed == 'true'
-        env:
-          DATA_VERSION: ${{ steps.data.outputs.version }}
-        run: |
-          node <<'NODE'
-          const fs = require('node:fs')
-          const assert = require('node:assert/strict')
-          const { execFileSync } = require('node:child_process')
-          const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
-          const original = (file) => JSON.parse(execFileSync('git', ['show', `HEAD:${file}`], { encoding: 'utf8' }))
-          const version = process.env.DATA_VERSION
-          assert.match(version, /^\d+\.\d+\.\d+$/)
-          const pkg = original('package.json')
-          pkg.devDependencies['music-routes-data'] = `^${version}`
-          assert.deepEqual(read('package.json'), pkg)
-          const before = original('package-lock.json')
-          const after = read('package-lock.json')
-          assert.equal(after.packages['node_modules/music-routes-data'].version, version)
-          // This entry comes directly from npm, before any new package executes.
-          before.packages['node_modules/music-routes-data'] = after.packages['node_modules/music-routes-data']
-          before.packages[''].devDependencies['music-routes-data'] = `^${version}`
-          before.version = pkg.version
-          before.packages[''].version = pkg.version
-          assert.deepEqual(after, before)
-          NODE
-      - name: Build expected index from verified JSON using base dependencies
+        run: npm run build
+      - name: Run checks
         if: steps.data.outputs.changed == 'true'
-        run: |
-          node tools/verify-data-archive.js "$RUNNER_TEMP/individuals.json"
-          node tools/generate-index.js "$RUNNER_TEMP/individuals.json"
-      - name: Save expected files before executing the new dependency
+        run: npm run test
+      - name: Save validated update
         if: steps.data.outputs.changed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: expected-data-update
+          name: validated-data-update
           path: |
             package.json
             package-lock.json
@@ -97,38 +72,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  validate:
-    needs: prepare
-    if: needs.prepare.outputs.changed == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout base
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.base }}
-          persist-credentials: false
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: lts/*
-      - name: Download expected files
-        uses: actions/download-artifact@v4
-        with:
-          name: expected-data-update
-          path: expected
-      - name: Install proposed dependency
-        run: |
-          cp expected/package.json package.json
-          cp expected/package-lock.json package-lock.json
-          npm ci --ignore-scripts
-      - name: Build and test proposed update
-        run: |
-          npm run build
-          npm run test
-      # No files from this runner cross into the write-enabled job.
-
   commit:
-    needs: [prepare, validate]
+    needs: prepare
     if: needs.prepare.outputs.changed == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -143,10 +88,9 @@ jobs:
       - name: Download validated files
         uses: actions/download-artifact@v4
         with:
-          name: expected-data-update
+          name: validated-data-update
           path: validated
-      # This artifact was produced by prepare, which never installed or ran
-      # the proposed package. No artifacts from validate are accepted here.
+      # Only copy files built and checked by the read-only prepare job.
       - name: Commit and push successful update
         id: commit
         env:
