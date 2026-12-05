@@ -1,0 +1,120 @@
+name: Update data
+
+on:
+  schedule:
+    # 11:23 UTC is overnight in America/Los_Angeles.
+    - cron: '23 11 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.data.outputs.changed }}
+      version: ${{ steps.data.outputs.version }}
+      base: ${{ steps.base.outputs.sha }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Record base commit
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - name: Check for new data
+        id: data
+        shell: bash
+        run: |
+          current=$(node -p "require('./package-lock.json').packages['node_modules/music-routes-data'].version")
+          latest=$(npm view music-routes-data dist-tags.latest)
+          if [[ "$current" != "$latest" ]]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$latest" >> "$GITHUB_OUTPUT"
+          echo "Locked: $current; npm latest: $latest"
+      - name: Install dependencies
+        if: steps.data.outputs.changed == 'true'
+        run: npm ci --ignore-scripts
+      - name: Update dependency and lockfile
+        if: steps.data.outputs.changed == 'true'
+        env:
+          DATA_VERSION: ${{ steps.data.outputs.version }}
+        run: npm install --save-dev --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
+      - name: Rebuild indexes
+        if: steps.data.outputs.changed == 'true'
+        run: npm run build
+      - name: Run checks
+        if: steps.data.outputs.changed == 'true'
+        run: npm run test
+      - name: Save validated update
+        if: steps.data.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-data-update
+          path: |
+            package.json
+            package-lock.json
+            indexes/individualIdx.json
+          if-no-files-found: error
+          retention-days: 1
+
+  commit:
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Checkout validated base
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.base }}
+      - name: Download validated files
+        uses: actions/download-artifact@v4
+        with:
+          name: validated-data-update
+          path: validated
+      # Only copy files built and checked by the read-only prepare job.
+      - name: Commit and push successful update
+        id: commit
+        env:
+          DATA_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          cp validated/package.json package.json
+          cp validated/package-lock.json package-lock.json
+          cp validated/indexes/individualIdx.json indexes/individualIdx.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add package.json package-lock.json indexes/individualIdx.json
+          git commit -m "fix: update data to ${DATA_VERSION}"
+          # Never rebase validated output onto a different main revision.
+          git push origin HEAD:main
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: commit
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.commit.outputs.sha }}
+    secrets: inherit
