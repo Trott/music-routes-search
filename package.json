@@ -24,12 +24,9 @@
   },
   "homepage": "https://github.com/Trott/music-routes-search#readme",
   "devDependencies": {
-    "@semantic-release/changelog": "^7.0.0",
-    "@semantic-release/git": "^11.0.1",
     "@types/lunr": "^2.3.4",
     "@types/node": "^26.0.0",
     "music-routes-data": "^6.0.12",
-    "semantic-release": "^26.0.1",
     "standard": "^17.0.0",
     "ts-standard": "^12.0.2",
     "typescript": "^6.0.2"
@@ -41,32 +38,6 @@
     "ignore": [
       "**/*.js",
       "**/*.d.ts"
-    ]
-  },
-  "release": {
-    "branches": [
-      "main"
-    ],
-    "plugins": [
-      "@semantic-release/commit-analyzer",
-      "@semantic-release/release-notes-generator",
-      [
-        "@semantic-release/changelog",
-        {
-          "changelogFile": "CHANGELOG.md"
-        }
-      ],
-      "@semantic-release/npm",
-      [
-        "@semantic-release/git",
-        {
-          "assets": [
-            "CHANGELOG.md",
-            "package.json"
-          ],
-          "message": "chore(release): ${nextRelease.version} [skip ci]\n\n${nextRelease.notes}"
-        }
-      ]
     ]
   }
 }
