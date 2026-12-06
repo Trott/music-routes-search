@@ -9,10 +9,10 @@ on:
     - cron: '23 11 * * *'
   workflow_dispatch:
     inputs:
-      retry_release:
-        description: Publish pending changes even if the data version is unchanged
-        type: boolean
-        default: false
+      publish_tag:
+        description: Existing GitHub release tag to retry publishing (leave empty for normal data/PR updates)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
       changed: ${{ steps.data.outputs.changed }}
       version: ${{ steps.data.outputs.version }}
       base: ${{ steps.base.outputs.sha }}
-      publish: ${{ steps.decision.outputs.publish }}
+      proceed: ${{ steps.decision.outputs.proceed }}
     steps:
       - name: Checkout release revision
         uses: actions/checkout@v7
@@ -46,7 +46,7 @@ jobs:
           node-version: lts/*
       - name: Check for new data
         id: data
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && inputs.publish_tag == ''
         shell: bash
         run: |
           current=$(node -p "require('./package-lock.json').packages['node_modules/music-routes-data'].version")
@@ -58,20 +58,20 @@ jobs:
           fi
           echo "version=$latest" >> "$GITHUB_OUTPUT"
           echo "Locked: $current; npm latest: $latest"
-      - name: Decide whether to publish
+      - name: Decide whether to process releases
         id: decision
         env:
           EVENT_NAME: ${{ github.event_name }}
           DATA_CHANGED: ${{ steps.data.outputs.changed }}
-          RETRY_RELEASE: ${{ inputs.retry_release }}
+          MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
-          if [[ "$EVENT_NAME" == 'push' || "$DATA_CHANGED" == 'true' || "$RETRY_RELEASE" == 'true' ]]; then
-            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == 'push' || "$DATA_CHANGED" == 'true' || "$MANUAL_RUN" == 'true' ]]; then
+            echo 'proceed=true' >> "$GITHUB_OUTPUT"
           else
-            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            echo 'proceed=false' >> "$GITHUB_OUTPUT"
           fi
       - name: Install dependencies
-        if: steps.decision.outputs.publish == 'true'
+        if: steps.decision.outputs.proceed == 'true' && inputs.publish_tag == ''
         run: npm ci --ignore-scripts
       - name: Update dependency and lockfile
         if: steps.data.outputs.changed == 'true'
@@ -79,13 +79,13 @@ jobs:
           DATA_VERSION: ${{ steps.data.outputs.version }}
         run: npm install --save-dev --ignore-scripts --no-audit --no-fund "music-routes-data@${DATA_VERSION}"
       - name: Rebuild indexes
-        if: steps.decision.outputs.publish == 'true'
+        if: steps.decision.outputs.proceed == 'true' && inputs.publish_tag == ''
         run: npm run build
       - name: Run checks
-        if: steps.decision.outputs.publish == 'true'
+        if: steps.decision.outputs.proceed == 'true' && inputs.publish_tag == ''
         run: npm run test
       - name: Check rebuilt index matches the committed index
-        if: steps.decision.outputs.publish == 'true' && steps.data.outputs.changed != 'true'
+        if: steps.decision.outputs.proceed == 'true' && steps.data.outputs.changed != 'true' && inputs.publish_tag == ''
         run: git diff --exit-code -- indexes/individualIdx.json
       - name: Save validated update
         if: steps.data.outputs.changed == 'true'
@@ -134,36 +134,105 @@ jobs:
           git push origin HEAD:main
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-  release:
-    name: Release
+  release_pr:
+    name: Create release PR or GitHub release
     needs: [prepare, commit]
-    # An unchanged update skips commit; that must not block pushes or retries.
     if: >-
       always() && !cancelled() &&
       needs.prepare.result == 'success' &&
-      needs.prepare.outputs.publish == 'true' &&
+      needs.prepare.outputs.proceed == 'true' &&
       (needs.commit.result == 'success' || needs.commit.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
       issues: write
       pull-requests: write
-      id-token: write
+      actions: write
+    outputs:
+      tag: ${{ steps.publication.outputs.tag }}
     steps:
-      - name: Checkout validated commit
-        uses: actions/checkout@v7
+      - name: Update release PR and create merged releases
+        if: inputs.publish_tag == ''
+        id: release
+        uses: googleapis/release-please-action@v5
         with:
-          ref: ${{ needs.commit.outputs.sha || needs.prepare.outputs.base }}
-          fetch-depth: 0
+          target-branch: main
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      # GITHUB_TOKEN-created PRs do not trigger pull_request workflows.
+      - name: Run CI on the release PR
+        if: steps.release.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_PR: ${{ steps.release.outputs.pr }}
+        run: |
+          number=$(node -p 'JSON.parse(process.env.RELEASE_PR).number')
+          branch=$(gh pr view "$number" --json headRefName --jq .headRefName)
+          gh workflow run node.js.yml --ref "$branch"
+      - name: Select release to publish
+        id: publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CREATED: ${{ steps.release.outputs.release_created }}
+          CREATED_TAG: ${{ steps.release.outputs.tag_name }}
+          RETRY_TAG: ${{ inputs.publish_tag }}
+        run: |
+          if [[ -n "$RETRY_TAG" ]]; then
+            # Only retry an existing GitHub release, never an unreviewed main version.
+            tag=$(gh release view "$RETRY_TAG" --json tagName --jq .tagName)
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          elif [[ "$CREATED" == 'true' ]]; then
+            echo "tag=$CREATED_TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+  validate_publication:
+    name: Check tagged package
+    needs: release_pr
+    if: >-
+      !cancelled() && needs.release_pr.result == 'success' &&
+      needs.release_pr.outputs.tag != ''
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.revision.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.release_pr.outputs.tag }}
           persist-credentials: false
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-      - name: Release
+      - name: Verify release version and record exact commit
+        id: revision
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_CONFIG_IGNORE_SCRIPTS: 'true'
-        run: ./node_modules/.bin/semantic-release
+          RELEASE_TAG: ${{ needs.release_pr.outputs.tag }}
+        run: |
+          node -e 'const assert = require("node:assert/strict"); assert.equal(process.env.RELEASE_TAG, "v" + require("./package.json").version)'
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run test
+      - name: Verify committed index
+        run: git diff --exit-code -- indexes/individualIdx.json
+
+  publish:
+    name: Publish to npm
+    needs: validate_publication
+    if: ${{ !cancelled() && needs.validate_publication.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate_publication.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - run: npm ci --ignore-scripts
+      - name: Publish with npm trusted publishing
+        run: npm publish --ignore-scripts --provenance
