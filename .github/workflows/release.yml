@@ -6,13 +6,13 @@ on:
       - main
   schedule:
     # 11:23 UTC is overnight in America/Los_Angeles.
-    - cron: '23 11 * * *'
+    - cron: "23 11 * * *"
   workflow_dispatch:
     inputs:
       publish_tag:
         description: Existing GitHub release tag to retry publishing (leave empty for normal data/PR updates)
         type: string
-        default: ''
+        default: ""
 
 permissions:
   contents: read

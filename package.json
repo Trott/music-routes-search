@@ -11,7 +11,10 @@
   ],
   "scripts": {
     "build": "node tools/generate-index.js",
-    "test": "standard test tools && tsc && ts-standard -p tsconfig.json && node --test --experimental-test-coverage --test-coverage-include=index.js --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 test/index.js"
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run lint && npm run format:check && tsc && node --test --experimental-test-coverage --test-coverage-include=index.js --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 test/index.js"
   },
   "repository": {
     "type": "git",
@@ -24,20 +27,17 @@
   },
   "homepage": "https://github.com/Trott/music-routes-search#readme",
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/lunr": "^2.3.4",
     "@types/node": "^26.0.0",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
     "music-routes-data": "^6.0.12",
-    "standard": "^17.0.0",
-    "ts-standard": "^12.0.2",
-    "typescript": "^6.0.2"
+    "prettier": "^3.10.2",
+    "typescript": "^6.0.2",
+    "typescript-eslint": "^8.74.0"
   },
   "dependencies": {
     "lunr": "^2.3.8"
-  },
-  "ts-standard": {
-    "ignore": [
-      "**/*.js",
-      "**/*.d.ts"
-    ]
   }
 }

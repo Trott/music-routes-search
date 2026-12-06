@@ -1,0 +1,11 @@
+# Generated files
+/index.js
+/index.d.ts
+/index.d.ts.map
+indexes/
+coverage/
+.nyc_output/
+package-lock.json
+
+# Historical release notes
+CHANGELOG.md
