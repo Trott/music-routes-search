@@ -6,16 +6,15 @@ name: Node.js CI
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   build:
-
     runs-on: ubuntu-latest
 
     strategy:
@@ -23,16 +22,16 @@ jobs:
         node-version: [22.x, 23.x, 24.x, 25.x, 26.x]
 
     steps:
-    - uses: actions/checkout@v7
-      with:
-        persist-credentials: false
-    - name: Use Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@v7
-      with:
-        node-version: ${{ matrix.node-version }}
-    - run: npm ci --ignore-scripts
-    - run: npm run build --if-present
-    - run: git diff --exit-code -- indexes/individualIdx.json
-    - run: npm test
-      env:
-        CI: true
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+      - run: npm ci --ignore-scripts
+      - run: npm run build --if-present
+      - run: git diff --exit-code -- indexes/individualIdx.json
+      - run: npm test
+        env:
+          CI: true
