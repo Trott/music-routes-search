@@ -32,7 +32,7 @@
     "@types/node": "^26.0.0",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
-    "music-routes-data": "^6.0.14",
+    "music-routes-data": "^6.0.15",
     "prettier": "^3.10.2",
     "typescript": "^6.0.2",
     "typescript-eslint": "^8.74.0"
