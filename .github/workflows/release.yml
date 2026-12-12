@@ -99,49 +99,65 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  commit:
+  data_pr:
+    name: Create data update PR
     needs: prepare
     if: needs.prepare.outputs.changed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    outputs:
-      sha: ${{ steps.commit.outputs.sha }}
+      pull-requests: write
+      actions: write
     steps:
       - name: Checkout validated base
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.base }}
+          persist-credentials: false
       - name: Download validated files
         uses: actions/download-artifact@v8
         with:
           name: validated-data-update
           path: validated
-      # Only copy files built and checked by the read-only prepare job.
-      - name: Commit and push successful update
-        id: commit
-        env:
-          DATA_VERSION: ${{ needs.prepare.outputs.version }}
+      - name: Apply validated update
         run: |
           cp validated/package.json package.json
           cp validated/package-lock.json package-lock.json
           cp validated/indexes/individualIdx.json indexes/individualIdx.json
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add package.json package-lock.json indexes/individualIdx.json
-          git commit -m "fix: update data to ${DATA_VERSION}"
-          # Never rebase validated output onto a different main revision.
-          git push origin HEAD:main
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Open or update data PR
+        id: data_pr
+        uses: peter-evans/create-pull-request@v8
+        with:
+          base: main
+          branch: automation/update-data
+          delete-branch: true
+          add-paths: |
+            package.json
+            package-lock.json
+            indexes/individualIdx.json
+          commit-message: "fix: update data to ${{ needs.prepare.outputs.version }}"
+          title: "fix: update data to ${{ needs.prepare.outputs.version }}"
+          body: |
+            Update music-routes-data to ${{ needs.prepare.outputs.version }} and rebuild the search index.
+
+            The dependency update, build, and tests passed in the read-only preparation job.
+      # Bot-created PRs need an explicit CI dispatch with GITHUB_TOKEN.
+      - name: Run CI on the data PR
+        if: steps.data_pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_BRANCH: ${{ steps.data_pr.outputs.pull-request-branch }}
+        run: gh workflow run node.js.yml --ref "$PR_BRANCH"
 
   release_pr:
     name: Create release PR or GitHub release
-    needs: [prepare, commit]
+    needs: prepare
     if: >-
       always() && !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.proceed == 'true' &&
-      (needs.commit.result == 'success' || needs.commit.result == 'skipped')
+      needs.prepare.outputs.changed != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
