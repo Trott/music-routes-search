@@ -99,49 +99,81 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  commit:
+  data_pr:
+    name: Create data update PR
     needs: prepare
     if: needs.prepare.outputs.changed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    outputs:
-      sha: ${{ steps.commit.outputs.sha }}
+      pull-requests: write
+      actions: write
     steps:
       - name: Checkout validated base
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.base }}
+          persist-credentials: true
       - name: Download validated files
         uses: actions/download-artifact@v8
         with:
           name: validated-data-update
           path: validated
-      # Only copy files built and checked by the read-only prepare job.
-      - name: Commit and push successful update
-        id: commit
+      - name: Commit and push from the validated base
         env:
+          VALIDATED_BASE: ${{ needs.prepare.outputs.base }}
           DATA_VERSION: ${{ needs.prepare.outputs.version }}
+          PR_BRANCH: automation/update-data
         run: |
+          # Preserve the tested parent even if main advances. Never rebase.
+          test "$(git rev-parse HEAD)" = "$VALIDATED_BASE"
+          remote=$(git ls-remote origin "refs/heads/$PR_BRANCH")
+          expected=${remote%%$'\t'*}
+          git switch -c "$PR_BRANCH"
           cp validated/package.json package.json
           cp validated/package-lock.json package-lock.json
           cp validated/indexes/individualIdx.json indexes/individualIdx.json
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add package.json package-lock.json indexes/individualIdx.json
-          git commit -m "fix: update data to ${DATA_VERSION}"
-          # Never rebase validated output onto a different main revision.
-          git push origin HEAD:main
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git commit -m "fix: update data to $DATA_VERSION"
+          test "$(git rev-parse HEAD^)" = "$VALIDATED_BASE"
+          # Limit replacement to our PR branch and reject concurrent changes.
+          git push --force-with-lease="refs/heads/$PR_BRANCH:$expected" origin "HEAD:refs/heads/$PR_BRANCH"
+      - name: Open or update data PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DATA_VERSION: ${{ needs.prepare.outputs.version }}
+          VALIDATED_BASE: ${{ needs.prepare.outputs.base }}
+          PR_BRANCH: automation/update-data
+        run: |
+          title="fix: update data to $DATA_VERSION"
+          body="Update music-routes-data to $DATA_VERSION and rebuild the search index.
+
+          Build and tests passed against base commit $VALIDATED_BASE. The PR branch preserves that base without rebasing."
+          number=$(gh pr list --base main --head "$PR_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh pr edit "$number" --title "$title" --body "$body"
+          else
+            gh pr create --base main --head "$PR_BRANCH" --title "$title" --body "$body"
+          fi
+      # Bot-created PRs need an explicit CI dispatch with GITHUB_TOKEN.
+      - name: Run CI on the data PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_BRANCH: automation/update-data
+        run: gh workflow run node.js.yml --ref "$PR_BRANCH"
 
   release_pr:
     name: Create release PR or GitHub release
-    needs: [prepare, commit]
+    needs: prepare
     if: >-
       always() && !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.proceed == 'true' &&
-      (needs.commit.result == 'success' || needs.commit.result == 'skipped')
+      needs.prepare.outputs.changed != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
